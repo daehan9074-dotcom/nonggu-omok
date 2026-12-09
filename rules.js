@@ -1,4 +1,4 @@
-/* 농구오목 — 규칙. 화면과 무관한 순수 계산만 둔다(온라인 대전 때 서버에서도 같은 파일을 쓴다). */
+/* 농구게임 — 규칙. 화면과 무관한 순수 계산만 둔다(온라인 대전 때 서버에서도 같은 파일을 쓴다). */
 const Rules = (() => {
   'use strict';
 
@@ -82,7 +82,8 @@ const Rules = (() => {
       at: [[1, 6, 9], [2, 9, 6], [3, 2, 6], [4, 7, 4], [5, 4, 2]] },
   };
 
-  const MAX_MOVES = 3;        // 한 턴에 움직일 수 있는 선수 수
+  const MAX_MOVES = 3;        // 한 턴에 움직일 수 있는 선수 수 (패스 전·패스 후로 나눠 쓸 수 있다)
+  const MAX_PASSES = 2;       // 한 턴에 할 수 있는 패스 수 (두 번째는 받은 선수에게 붙은 수비가 없을 때만)
   const SHOT_CLOCK = 6;       // 한 번의 공격에 주어지는 턴
   const HOLD_STEAL = 0.08;    // 볼을 보유할 때 붙은 수비 한 명이 스틸을 시도해 성공할 기본 확률
   const HOLD_TRAP = 2.2;      // 수비 둘 이상에게 둘러싸인 채 보유하면 스틸 확률이 이만큼 곱해진다
@@ -132,6 +133,7 @@ const Rules = (() => {
       score: { A: 0, B: 0 }, poss: { A: 0, B: 0 },
       formation: { A: formations.A, B: formations.B },
       result: null, react: null, cut: null, drive: null, closeout: null, fresh: null, offs: {}, offMover: null, rng: seed | 0,
+      after: false, passes: 0,
     };
     for (const team of ['A', 'B']) {
       for (let num = 1; num <= 5; num++) {
@@ -168,6 +170,7 @@ const Rules = (() => {
     s.closeout = null; s.fresh = null;
     s.mustOut = [];
     s.offs = {}; s.offMover = null;
+    s.after = false; s.passes = 0;
     s.poss[team]++;
   }
 
@@ -475,6 +478,7 @@ const Rules = (() => {
   function canMove(s, p) {
     if (s.phase === 'drive') return p.id === s.ball;      // 드리블 돌파 중에는 볼 가진 선수만
     if (s.phase === 'offmove') return p.id === s.offMover; // 오프볼 추가 이동 중에는 그 선수만
+    if (s.after && p.id === s.ball) return false;          // 패스 후 이동: 볼을 받은 선수는 움직이지 못한다
     return s.phase === 'move' && p.team === movingTeam(s) && !p.moved && s.movesLeft > 0;
   }
 
@@ -557,6 +561,7 @@ const Rules = (() => {
 
   function canEnd(s) {
     if (s.phase !== 'move') return false;
+    if (s.after) return true;                              // 패스 후 이동은 안 써도 된다
     if (mustLeave(s).length) return false;
     if (s.history.length > 0) return true;
     return !s.players.some(p => canMove(s, p) && reachable(s, p).size > 0);
@@ -564,6 +569,7 @@ const Rules = (() => {
 
   function endMoves(s) {
     if (!canEnd(s)) return;
+    if (s.turnRole === 'O' && s.after) { afterCatch(s, {}); return; }   // 패스 후 이동 끝 → 받은 선수의 선택
     if (s.turnRole === 'O') { s.phase = 'action'; return; }
     s.fresh = null;
     s.turnRole = 'O';
@@ -800,6 +806,7 @@ const Rules = (() => {
     s.cut = null;
     s.drive = null;
     s.offs = {}; s.offMover = null;
+    s.after = false; s.passes = 0;
     s.clock--;
     s.turnRole = 'D';
     s.phase = 'move';
@@ -813,6 +820,25 @@ const Rules = (() => {
   // 추가 이동(드리블 돌파·오프볼)을 이미 썼는가 → 쓴 뒤에는 이동 단계로 못 돌아간다
   const usedExtra = s => !!(s.drive && s.drive.stage === 2) || Object.values(s.offs).includes(2);
   const noShot = s => s.clock === SHOT_CLOCK;     // 공격 첫 턴에는 슛을 쏠 수 없다
+  // 연속 패스: 방금 패스를 받은 선수에게 붙은 수비가 없으면 그 턴에 한 번 더 패스할 수 있다
+  const canPassAgain = s => s.passes >= 1 && s.passes < MAX_PASSES && !mustShoot(s) &&
+    !defenders(s).some(d => hexDist(d, byId(s, s.ball)) === 1);
+
+  // 패스가 연결된 뒤(패스 후 이동까지 마친 뒤) 받은 선수의 선택으로 넘어간다.
+  // 바로 슛도 연속 패스도 안 되면 그대로 수비 턴이다.
+  function afterCatch(s, ev) {
+    const h = byId(s, s.ball);
+    s.after = false;
+    const shot = canCatchShoot(s, h);
+    if (!shot && !canPassAgain(s)) {
+      toDefense(s);
+      s.fresh = h.id;                // 방금 패스를 받았다 → 수비 턴의 클로즈아웃 판정에 쓴다
+      return ev;
+    }
+    s.phase = 'catch';
+    if (shot) ev.catchShoot = true;
+    return ev;
+  }
 
   function act(s, a) {
     const h = byId(s, s.ball);
@@ -851,7 +877,9 @@ const Rules = (() => {
 
     if (s.phase === 'catch') {
       if (a.type === 'hold') { toDefense(s); s.fresh = s.ball; return { kind: 'hold' }; }
-      if (a.type !== 'shoot') return null;
+      if (a.type === 'shoot') { if (!canCatchShoot(s, h)) return null; }
+      else if (a.type === 'pass') { if (!canPassAgain(s)) return null; }
+      else return null;
     } else if (s.phase !== 'action') return null;
 
     if (a.type === 'hold') {
@@ -902,15 +930,20 @@ const Rules = (() => {
       return s.result;
     }
     s.ball = to.id;
-    // 받은 선수와 골대 사이에 수비가 없으면 이어서 슛까지 고를 수 있다
-    if (canCatchShoot(s, to)) {
-      s.phase = 'catch';
-      s.cut = isCut(to) ? to.id : null;
-      return { kind: 'pass', from: h.id, to: to.id, catchShoot: true };
+    s.passes++;
+    s.drive = null;                  // 드리블 돌파는 패스한 선수의 것이었다
+    s.history = [];                  // 패스 전의 이동은 되돌릴 수 없다
+    s.cut = isCut(to) ? to.id : null;
+    const ev = { kind: 'pass', from: h.id, to: to.id };
+    // 패스 후 이동: 이번 턴에 아직 안 쓴 이동이 남았으면, 수비 턴 전에 볼 받은 선수를 뺀 나머지가 움직일 수 있다
+    if (s.movesLeft > 0 && s.players.some(p => p.team === s.offense && p.id !== to.id && !p.moved)) {
+      s.phase = 'move';
+      s.after = true;
+      ev.after = true;
+      return ev;
     }
-    toDefense(s);
-    s.fresh = to.id;                 // 방금 패스를 받았다 → 수비 턴의 클로즈아웃 판정에 쓴다
-    return { kind: 'pass', from: h.id, to: to.id };
+    // 받은 선수와 골대 사이에 수비가 없으면 이어서 슛까지, 붙은 수비가 없으면 한 번 더 패스를 고를 수 있다
+    return afterCatch(s, ev);
   }
 
   const resolveReact = s => (s.phase !== 'react' ? null : s.react.kind === 'pass' ? resolvePass(s) : resolveShot(s));
@@ -1024,6 +1057,7 @@ const Rules = (() => {
     s.cut = null;
     s.drive = null;
     s.offs = {}; s.offMover = null;
+    s.after = false; s.passes = 0;
     if (next === 'defense') {
       s.turnRole = 'D';
       s.phase = 'move';
@@ -1036,7 +1070,7 @@ const Rules = (() => {
   }
 
   return {
-    COURT_W, COURT_H, RIM, HEX_W, HEX_S, MAX_MOVES, SHOT_CLOCK, WIN_SCORE, winner,
+    COURT_W, COURT_H, RIM, HEX_W, HEX_S, MAX_MOVES, MAX_PASSES, canPassAgain, SHOT_CLOCK, WIN_SCORE, winner,
     POS, STATS, FORMATIONS, cells, key, center, hexDist, other,
     newGame, byId, playerAt, movingTeam, moveRange, reachable, canMove,
     move, undo, endMoves, backToMoves, shotInfo, passInfo, holdInfo, driveRisk, mustShoot, noShot, laneClear, canCatchShoot, isCut, driveAt, canDrive, offMovers, usedExtra, chaseDef, DRIVE_EDGE, DRIVE_MOVE, act, proceed,

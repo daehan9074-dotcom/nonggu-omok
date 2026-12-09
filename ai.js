@@ -137,8 +137,14 @@ const AI = (() => {
     const pl = offense ? planFor(s) : null;
     const h0 = R.byId(s, s.ball);
     // 작전 단계가 정한 이번 턴의 목표 칸: 선수 id → 칸
-    const goals = {};
-    if (offense && !pl.prog.done) for (const g of P.targets(s, pl.prog)) if (g.id && g.goal) goals[g.id] = g.goal;
+    const goals = {}, later = new Set();
+    if (offense && !pl.prog.done) for (const g of P.targets(s, pl.prog)) {
+      if (!g.id) continue;
+      if (g.after && !s.after) later.add(g.id);          // '패스 후' 움직임은 패스가 나갈 때까지 아껴 둔다
+      else if (g.goal) goals[g.id] = g.goal;
+    }
+    // 아껴 둔 선수 몫의 이동은 남겨 둔다
+    if (later.size && s.movesLeft <= later.size && s.history.length) return null;
     // 3초 룰: 페인트존에서 나가야 하는 선수부터 밖으로 뺀다
     if (offense) {
       const out = R.mustLeave(s).find(p => R.canMove(s, p));
@@ -155,7 +161,7 @@ const AI = (() => {
     const base = threat(s, pl) * sign;
     let best = null;
     for (const p of s.players) {
-      if (!R.canMove(s, p)) continue;
+      if (!R.canMove(s, p) || later.has(p.id)) continue;
       const mustOut = offense && (s.mustOut || []).includes(p.id);       // 3초 룰로 나가야 하는 선수
       for (const c of R.reachable(s, p).values()) {
         if (mustOut && R.inPaint(c)) continue;                            // 페인트존 안에서 맴돌지 않는다
@@ -193,7 +199,8 @@ const AI = (() => {
     }
     if (!best) return null;
     // 턴마다 한 명은 움직여야 한다. 그 뒤로는 나아질 때만 더 움직인다.
-    if (s.history.length === 0 || best.v > base + 0.02) return best;
+    // 패스 후 이동은 안 써도 되므로 나아질 때만 움직인다.
+    if ((!s.after && s.history.length === 0) || best.v > base + 0.02) return best;
     return null;
   }
 
@@ -221,12 +228,35 @@ const AI = (() => {
   // 남은 턴이 많을수록 더 좋은 슛을 기다린다
   const shotBar = s => 0.55 + 0.1 * (s.clock - 1) + (planFor(s).bar || 0);
 
+  // 가장 좋은 패스 { to, v } (v = 그 패스의 기대 점수)
+  function bestPass(s, h, pl, tipTo) {
+    let best = null;
+    for (const m of mates(s)) {
+      const risk = passRisk(s, h, m);
+      const evM = shotEV(s, m);
+      let gain = R.canCatchShoot(s, m) ? Math.max(evM, KEEP) : KEEP + 0.3 * (evM - shotEV(s, h));
+      if (isFocus(pl, m)) gain *= 1.2;                                    // 해결할 선수에게 볼을 준다
+      if (m.id === tipTo) gain *= READ;                                   // 작전이 권한 패스
+      const v = (1 - risk) * gain - risk * TURNOVER + (Math.random() - 0.5) * 0.04;
+      if (!best || v > best.v) best = { to: m.id, v };
+    }
+    return best;
+  }
+
   // ───────── 볼 처리: 보유 / 패스 / 슛 / 추가 이동 ─────────
   function decide(s) {
     const h = R.byId(s, s.ball);
     const evS = R.noShot(s) ? -1 : shotEV(s, h) + 0.15 * (1 - R.shotInfo(s, h).p);
 
-    if (s.phase === 'catch') return { type: evS >= shotBar(s) - 0.15 ? 'shoot' : 'hold' };
+    if (s.phase === 'catch') {
+      if (R.canCatchShoot(s, h) && evS >= shotBar(s) - 0.15) return { type: 'shoot' };
+      // 연속 패스: 지키는 것(KEEP)보다 분명히 나을 때만 한 번 더 돌린다
+      if (R.canPassAgain(s)) {
+        const b = bestPass(s, h, planFor(s), null);
+        if (b && b.v > KEEP + 0.08) return { type: 'pass', to: b.to };
+      }
+      return { type: 'hold' };
+    }
     if (R.mustShoot(s)) return { type: 'shoot' };
 
     // 추가 이동을 쓸 수 있으면 먼저 쓴다
@@ -250,15 +280,8 @@ const AI = (() => {
     const tipTo = tip && tip.type === 'pass' && tip.why !== '아니면' && tip.why !== '압박 탈출' ? tip.to : null;
     // 해결할 선수가 볼을 갖고 있으면 조금 더 끌고 간다
     let best = { type: 'hold', v: (1 - hold) * KEEP * (isFocus(pl, h) ? 1.1 : 1) - hold * TURNOVER };
-    for (const m of mates(s)) {
-      const risk = passRisk(s, h, m);
-      const evM = shotEV(s, m);
-      let gain = R.canCatchShoot(s, m) ? Math.max(evM, KEEP) : KEEP + 0.3 * (evM - shotEV(s, h));
-      if (isFocus(pl, m)) gain *= 1.2;                                    // 해결할 선수에게 볼을 준다
-      if (m.id === tipTo) gain *= READ;                                   // 작전이 권한 패스
-      const v = (1 - risk) * gain - risk * TURNOVER + (Math.random() - 0.5) * 0.04;
-      if (v > best.v) best = { type: 'pass', to: m.id, v };
-    }
+    const bp = bestPass(s, h, pl, tipTo);
+    if (bp && bp.v > best.v) best = { type: 'pass', to: bp.to, v: bp.v };
     // 보유도 패스도 위험하면 그냥 쏜다
     if (!R.noShot(s) && evS > best.v) return { type: 'shoot' };
     return best.type === 'pass' ? { type: 'pass', to: best.to } : { type: 'hold' };

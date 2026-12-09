@@ -5,7 +5,9 @@
    · 역할   ROLES
    · 자리   SPOTS 이름(앞에 '볼 쪽'·'반대쪽'·'왼'·'오') / [열, 줄] / 움직임 말(MOVES) / "<역할> 수비의 옆|뒤"
    · 조건   CONDS
-   · 하기   "슛" · "보유" · "돌파" · "<역할>에게 패스"                                                    */
+   · 하기   "슛" · "보유" · "돌파" · "<역할>에게 패스"
+   · 움직임에 "때": "패스 후" 를 붙이면 그 턴에 패스가 나간 뒤(수비 턴 전)에 움직인다
+   · 단계에 "받은 뒤": [{조건, 하기}] 를 두면 패스를 받은 선수가 그 순서로 고른다(바로 슛·연속 패스)   */
 const Plays = (() => {
   'use strict';
   const R = typeof Rules !== 'undefined' ? Rules : require('./rules.js');
@@ -248,6 +250,7 @@ const Plays = (() => {
     const moves = st['움직임'] || [];
     for (let i = 0; i < moves.length; i++) {
       if (prog.turnDone[i]) continue;
+      if (moves[i]['때'] === '패스 후' && !s.after) continue;     // 패스가 나간 뒤에 움직인다
       prog.turnDone[i] = true;
       const t = resolveMove(s, prog, moves[i]);
       if (t.blocked) prog.log.push({ step: prog.step, role: moves[i]['역할'], why: t.blocked });
@@ -257,7 +260,7 @@ const Plays = (() => {
     }
     // 압박 탈출(작전에 안 적어도 늘 한다): 볼 가진 선수가 둘러싸였는데 이번 턴에 안 움직였으면 드리블로 빠져나온다
     const h = R.byId(s, s.ball);
-    if (!prog.turnDone.escape && R.canMove(s, h) && s.movesLeft > 0) {
+    if (!s.after && !prog.turnDone.escape && R.canMove(s, h) && s.movesLeft > 0) {
       prog.turnDone.escape = true;
       const now = R.holdInfo(s).p;
       if (now >= 0.12) {
@@ -290,7 +293,7 @@ const Plays = (() => {
   function targets(s, prog) {
     const st = stepOf(prog);
     if (!st) return [];
-    return (st['움직임'] || []).map(mv => resolveMove(s, prog, mv));
+    return (st['움직임'] || []).map(mv => ({ ...resolveMove(s, prog, mv), after: mv['때'] === '패스 후' }));
   }
 
   // ───────── 조건 말 (만약) ─────────
@@ -328,7 +331,17 @@ const Plays = (() => {
   function read(s, prog) {
     const h = R.byId(s, s.ball);
     // 패스를 받은 직후: 슛이 좋으면 쏘고 아니면 넘긴다
-    if (s.phase === 'catch') return shotEV(s, h) >= 0.8 ? { type: 'shoot', why: '받자마자 슛' } : { type: 'hold', why: '받고 지킨다' };
+    if (s.phase === 'catch') {
+      const st = stepOf(prog);
+      for (const br of (st && st['받은 뒤']) || []) {
+        const c = parseCond(br['조건']), d = parseDo(br['하기']);
+        const m = c.role ? who(s, prog, c.role) : null;
+        if ((c.role && !m) || !c.fn(s, prog, h, m)) continue;
+        if (d.type === 'shoot' && R.canCatchShoot(s, h)) return { type: 'shoot', why: br['조건'] };
+        if (d.type === 'pass' && R.canPassAgain(s)) { const to = who(s, prog, d.role); if (to && to.id !== h.id) return { type: 'pass', to: to.id, why: br['조건'] }; }
+      }
+      return R.canCatchShoot(s, h) && shotEV(s, h) >= 0.8 ? { type: 'shoot', why: '받자마자 슛' } : { type: 'hold', why: '받고 지킨다' };
+    }
     if (R.mustShoot(s)) return { type: 'shoot', why: '남은 턴이 없다' };
     const st = stepOf(prog);
     if (!st) return null;
@@ -400,6 +413,7 @@ const Plays = (() => {
       for (const mv of moves) {
         if (!knownRole(play, mv['역할'])) err.push(`${n}: 모르는 역할 '${mv['역할']}'`);
         const sp = parseSpot(mv['자리']);
+        if (mv['때'] && mv['때'] !== '패스 후') err.push(`${n}: 모르는 때 '${mv['때']}' (쓸 수 있는 말: 패스 후)`);
         if (!sp) err.push(`${n}: 모르는 자리 '${mv['자리']}'`);
         else if (sp.kind === 'screen' && !knownRole(play, sp.role)) err.push(`${n}: 모르는 역할 '${sp.role}' (자리 '${mv['자리']}')`);
       }
@@ -419,6 +433,12 @@ const Plays = (() => {
         }
         if (st['아니면']) doOk(st['아니면'], '아니면');
       } else doOk(ball, '볼');
+      for (const br of st['받은 뒤'] || []) {
+        const c = parseCond(br['조건'] || '');
+        if (!c) err.push(`${n}: 모르는 조건 '${br['조건']}' (받은 뒤)`);
+        else if (c.role && !knownRole(play, c.role)) err.push(`${n}: 모르는 역할 '${c.role}' (받은 뒤)`);
+        doOk(br['하기'], '받은 뒤');
+      }
     });
     return err;
   }

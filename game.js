@@ -1,4 +1,4 @@
-/* 농구오목 — 화면. 규칙은 rules.js 가 맡고 여기서는 그리기와 입력만 한다. */
+/* 농구게임 — 화면. 규칙은 rules.js 가 맡고 여기서는 그리기와 입력만 한다. */
 (() => {
   'use strict';
   const R = Rules;
@@ -237,7 +237,7 @@
     let html = '';
     if (S.phase === 'move') {
       html += btn('undo', '되돌리기', 'ghost', S.history.length === 0);
-      html += btn('end', S.turnRole === 'O' ? '이동 끝 · 볼 처리' : '수비 턴 종료', 'primary', !R.canEnd(S));
+      html += btn('end', S.after ? '패스 후 이동 끝' : S.turnRole === 'O' ? '이동 끝 · 볼 처리' : '수비 턴 종료', 'primary', !R.canEnd(S));
     } else if (S.phase === 'action' && !view.passOpts) {
       const info = R.shotInfo(S, R.byId(S, S.ball));
       const last = R.mustShoot(S);
@@ -263,9 +263,15 @@
     } else if (S.phase === 'drive' || S.phase === 'offmove') {
       html += btn('driveCancel', S.phase === 'drive' ? '돌파 취소' : '추가 이동 취소', 'ghost');
     } else if (S.phase === 'catch') {
-      const info = R.shotInfo(S, R.byId(S, S.ball));
-      html += btn('hold', '슛 안 함<small>수비 턴으로</small>', 'ghost');
-      html += btn('shoot', `${info.cut ? '컷인 슛' : '바로 슛'} ${pct(info.p)}<small>${info.pts}점</small>`, 'shoot');
+      const h = R.byId(S, S.ball), info = R.shotInfo(S, h);
+      if (view.passOpts) html += btn('passCancel', '패스 취소', 'ghost');
+      else {
+        html += btn('hold', '턴 넘기기<small>수비 턴으로</small>', 'ghost');
+        if (R.canPassAgain(S)) html += btn('pass', '한 번 더 패스', 'ghost');
+        html += R.canCatchShoot(S, h)
+          ? btn('shoot', `${info.cut ? '컷인 슛' : '바로 슛'} ${pct(info.p)}<small>${info.pts}점</small>`, 'shoot')
+          : btn('shoot', '슛<small>수비에 막힘</small>', 'shoot', true);
+      }
     } else if (S.phase === 'react') {
       html += btn('reactUndo', '되돌리기', 'ghost', !S.react.moved);
       if (S.react.kind === 'pass') {
@@ -306,6 +312,8 @@
         if (R.slowed(S, sel)) {
           t += sel.id === S.ball ? ' · 수비가 붙어 첫 걸음이 느립니다' : ' · 스크린에 걸림: 붉은 칸(스크린 쪽)은 이동력이 더 듭니다';
         }
+      } else if (S.after) {
+        t = `패스 후 이동: ${R.byId(S, S.ball).num}번이 볼을 받았습니다 · 아직 안 움직인 다른 선수를 수비보다 먼저 움직일 수 있습니다 · 남은 이동 ${S.movesLeft}명`;
       } else if (R.mustLeave(S).length) {
         t = `3초 룰: ${R.mustLeave(S).map(p => p.num + '번').join(' · ')}이 페인트존에 너무 오래 있었습니다 · 밖으로 내보내야 이동을 끝낼 수 있습니다`;
       } else if (S.turnRole === 'O' && S.drive && S.drive.stage === 1) {
@@ -330,9 +338,11 @@
     } else if (S.phase === 'offmove') {
       t = `스크린 추가 이동: ${R.byId(S, S.offMover).num}번이 갈 칸을 누르세요 (${R.DRIVE_MOVE}칸까지)`;
     } else if (S.phase === 'catch') {
-      t = S.cut
-        ? `컷인 성공! ${R.byId(S, S.ball).num}번이 골밑에서 받았습니다 · 바로 슛하면 성공률 보정`
-        : `패스 연결! ${R.byId(S, S.ball).num}번이 비었습니다 · 바로 슛할 수 있습니다`;
+      const h = R.byId(S, S.ball), shot = R.canCatchShoot(S, h);
+      if (view.passOpts) t = '패스 받을 선수를 누르세요 · 숫자는 스틸당할 확률 · ★는 받아서 바로 슛 가능';
+      else if (S.cut && shot) t = `컷인 성공! ${h.num}번이 골밑에서 받았습니다 · 바로 슛하면 성공률 보정`;
+      else if (shot) t = `패스 연결! ${h.num}번이 비었습니다 · 바로 슛할 수 있습니다${R.canPassAgain(S) ? ' · 한 번 더 패스도 됩니다' : ''}`;
+      else t = `패스 연결! ${h.num}번에게 붙은 수비가 없어 이번 턴에 한 번 더 패스할 수 있습니다`;
     } else if (S.phase === 'react') {
       if (S.react.kind === 'pass') {
         const to = R.byId(S, S.react.to);
@@ -1152,7 +1162,7 @@
     if (hit && !inReach) cell = R.cells.get(R.key(hit.q, hit.r));
     const p = cell && R.playerAt(S, cell.q, cell.r);
 
-    if (S.phase === 'action' && view.passOpts) {
+    if ((S.phase === 'action' || S.phase === 'catch') && view.passOpts) {
       if (p && view.passOpts.has(p.id)) doAct({ type: 'pass', to: p.id });
       return;
     }
@@ -1192,6 +1202,7 @@
       return;
     }
     if (p && p.team === R.movingTeam(S)) {
+      if (S.after && p.id === S.ball) { select(null); elHint.textContent = '볼을 받은 선수는 패스 후 이동을 할 수 없습니다'; return; }
       if (p.moved) { select(null); elHint.textContent = '이 선수는 이번 턴에 이미 움직였습니다'; return; }
       if (S.movesLeft === 0) { select(null); elHint.textContent = '3명을 모두 움직였습니다'; return; }
       select(sel && sel.id === p.id ? null : p);
