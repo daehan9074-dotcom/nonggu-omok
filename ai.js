@@ -1,7 +1,9 @@
-/* 농구오목 — AI. 규칙(rules.js)만 써서 다음 한 수를 고른다. 화면과 무관하다. */
+/* 농구게임 — AI. 규칙(rules.js)과 작전 파일(plays_data.js · plays.js)을 써서 다음 한 수를 고른다. 화면과 무관하다. */
 const AI = (() => {
   'use strict';
   const R = typeof Rules !== 'undefined' ? Rules : require('./rules.js');
+  const P = typeof Plays !== 'undefined' ? Plays : require('./plays.js');
+  const DATA = typeof PlaysData !== 'undefined' ? PlaysData : require('./plays_data.js');
 
   const TURNOVER = 1.0;      // 볼을 뺏길 때의 손해(점)
   const KEEP = 0.7;          // 볼을 지킨 채 다음 턴으로 넘어갔을 때의 기대 점수
@@ -15,45 +17,58 @@ const AI = (() => {
   };
   const mates = s => s.players.filter(p => p.team === s.offense && p.id !== s.ball);
 
-  // ───────── 작전: 공격할 때마다 하나를 골라 그 방향으로 움직인다 ─────────
-  //  zone    거리별 슛을 얼마나 좋게 볼지 (골밑·미들·3점)
-  //  focus   주로 해결할 선수 번호 (그 선수의 슛과 그 선수에게 가는 패스를 더 좋게 본다)
-  //  screen  screeners 가 볼 가진 선수의 수비에게 스크린을 걸러 가는 정도
-  //  drive   볼 가진 선수가 수비를 제치는 자리를 노리는 정도
-  //  cut     cutters 가 골대 쪽으로 파고드는 정도
-  //  spots   선수별로 자리 잡을 곳 [열, 줄]
-  //  clear   해결할 선수 주변을 비워 주는 정도
-  //  bar     슛을 고르는 기준을 올리거나(+) 내림(-)
-  const PLAYS = [
-    { key: 'pnr', name: '픽앤롤', zone: { inside: 1.2, mid: 1, three: 1 }, focus: [1], screen: 0.45, screeners: [4, 5], drive: 0.25,
-      spots: { 2: [11, 5], 3: [1, 5] }, bar: 0 },
-    { key: 'highlow', name: '하이로우', zone: { inside: 1.45, mid: 1, three: 0.75 }, focus: [5, 4],
-      spots: { 4: [6, 5], 5: [4, 3], 2: [10, 7], 3: [2, 7] }, bar: 0.05 },
-    { key: 'three', name: '외곽 슛', zone: { inside: 0.85, mid: 0.9, three: 1.3 }, focus: [2, 3], screen: 0.25, screeners: [4],
-      spots: { 5: [8, 3], 2: [10, 7], 3: [2, 7] }, bar: -0.1 },
-    { key: 'cut', name: '컷인', zone: { inside: 1.35, mid: 1, three: 0.85 }, focus: [2, 3], cut: 0.35, cutters: [2, 3],
-      spots: { 4: [6, 6], 5: [10, 4] }, bar: 0 },
-    { key: 'iso', name: '1대1 돌파', zone: { inside: 1.25, mid: 1.1, three: 0.9 }, focus: [1], drive: 0.4, clear: 0.05, bar: 0 },
-    { key: 'iso2', name: '윙 1대1', zone: { inside: 1.2, mid: 1.15, three: 0.95 }, focus: [2], drive: 0.4, clear: 0.05,
-      spots: { 5: [4, 3], 4: [3, 6] }, bar: 0 },
-    { key: 'post', name: '포스트업', zone: { inside: 1.5, mid: 0.9, three: 0.75 }, focus: [5],
-      spots: { 5: [5, 2], 4: [9, 5], 2: [11, 5], 3: [2, 7] }, bar: 0.05 },
-  ];
-  let plan = { k: null, play: PLAYS[0] };
+  // ───────── 작전: 공격할 때마다 작전 파일 하나를 골라 그 단계대로 움직인다 ─────────
+  //  작전 파일의 '단계'가 이번 턴에 누가 어디로 갈지를 정하고(TARGET 만큼 그 칸을 좋게 본다),
+  //  'AI 성향' 칸이 슛·패스를 고르는 기울기를 정한다:
+  //   거리      거리별 슛을 얼마나 좋게 볼지 (골밑·미들·3점)
+  //   해결      주로 해결할 역할 (그 선수의 슛과 그 선수에게 가는 패스를 더 좋게 본다)
+  //   스크린    '스크리너' 역할이 볼 가진 선수의 수비에게 스크린을 걸러 가는 정도
+  //   돌파      볼 가진 선수가 수비를 제치는 자리를 노리는 정도
+  //   컷        '컷 선수' 역할이 골대 쪽으로 파고드는 정도
+  //   자리      역할별로 자리 잡을 곳 (자리 이름 또는 [열, 줄])
+  //   비우기    해결할 선수 주변을 비워 주는 정도
+  //   슛 기준   슛을 고르는 기준을 올리거나(+) 내림(-)
+  const BOOK = DATA.filter(p => p['AI 성향']);
+  const TARGET = 0.08;       // 작전 단계가 정한 칸에 한 칸 가까워질 때마다 더하는 값
+  const READ = 1.15;         // 작전의 '만약'이 권한 패스·슛을 이만큼 더 좋게 본다
+  const colToQ = (col, r) => col - (r + (r & 1)) / 2;
+
+  // 작전 파일 하나를 이번 공격에 맞게 편다: 역할 → 지금 선수 번호
+  function setUp(s, play) {
+    const prog = P.start(s, play), t = play['AI 성향'];
+    const num = role => { const p = P.who(s, prog, role); return p ? p.num : null; };
+    const nums = list => (list || []).map(num).filter(n => n !== null);
+    const spots = {};
+    for (const [role, sp] of Object.entries(t['자리'] || {})) {
+      const n = num(role);
+      if (n !== null) spots[n] = Array.isArray(sp) ? { q: colToQ(sp[0], sp[1]), r: sp[1] } : P.spotCell(sp, prog.side);
+    }
+    const z = t['거리'] || {};
+    return { name: play['이름'], prog, clock: s.clock,
+      zone: { inside: z['골밑'] || 1, mid: z['미들'] || 1, three: z['3점'] || 1 },
+      focus: nums(t['해결']), screen: t['스크린'] || 0, screeners: nums(t['스크리너']), drive: t['돌파'] || 0,
+      cut: t['컷'] || 0, cutters: nums(t['컷 선수']), spots, clear: t['비우기'] || 0, bar: t['슛 기준'] || 0 };
+  }
+  let plan = { k: null, play: null, src: null };
 
   // 이번 공격의 작전. 공격이 바뀔 때마다 직전과 다른 것을 무작위로 고른다.
   function planFor(s) {
     const k = s.offense + ':' + s.poss[s.offense];
     if (plan.k !== k) {
-      const pool = PLAYS.filter(p => p !== plan.play);
-      plan = { k, play: pool[Math.floor(Math.random() * pool.length)] };
+      const pool = BOOK.filter(p => p !== plan.src);
+      const src = pool[Math.floor(Math.random() * pool.length)];
+      plan = { k, src, play: setUp(s, src) };
     }
-    return plan.play;
+    // 작전 단계를 공격 턴에 맞춘다. 공격 리바운드 뒤(남은 턴이 다시 늘었다)에는 작전을 끝낸다
+    const pl = plan.play;
+    if (s.clock > pl.clock) pl.prog.done = true;
+    for (; pl.clock > s.clock; pl.clock--) P.advance(pl.prog);
+    pl.clock = s.clock;
+    return pl;
   }
   const playName = s => planFor(s).name;
 
-  const colToQ = (col, r) => col - (r + (r & 1)) / 2;
-  const spotOf = (pl, p) => { const sp = pl.spots && pl.spots[p.num]; return sp ? { q: colToQ(sp[0], sp[1]), r: sp[1] } : null; };
+  const spotOf = (pl, p) => (pl.spots && pl.spots[p.num]) || null;
   const isFocus = (pl, p) => !!(pl && pl.focus && pl.focus.includes(p.num));
 
   // 작전을 반영한 슛의 가치
@@ -121,6 +136,9 @@ const AI = (() => {
     const sign = offense ? 1 : -1;
     const pl = offense ? planFor(s) : null;
     const h0 = R.byId(s, s.ball);
+    // 작전 단계가 정한 이번 턴의 목표 칸: 선수 id → 칸
+    const goals = {};
+    if (offense && !pl.prog.done) for (const g of P.targets(s, pl.prog)) if (g.id && g.goal) goals[g.id] = g.goal;
     // 3초 룰: 페인트존에서 나가야 하는 선수부터 밖으로 뺀다
     if (offense) {
       const out = R.mustLeave(s).find(p => R.canMove(s, p));
@@ -144,6 +162,8 @@ const AI = (() => {
         let v = at(p, c.q, c.r, () => threat(s, pl)) * sign;
         if (offense) {
           if (R.driveAt(s, p, c.q, c.r)) v += 0.15 + (p.id === s.ball ? (pl.drive || 0) : 0);   // 추가 이동이 생기는 자리
+          const goal = goals[p.id];
+          if (goal) v += TARGET * (R.hexDist(p, goal) - R.hexDist(c, goal));   // 작전 단계의 목표 칸으로
           if (p.id !== s.ball) {
             // 스크린: 볼 가진 선수 근처의 수비 옆에 가서 선다
             if (pl.screen && pl.screeners.includes(p.num)) {
@@ -155,7 +175,7 @@ const AI = (() => {
             if (pl.cut && pl.cutters.includes(p.num)) v += pl.cut * (rimDist(p) - rimDist(c)) / 3;
             // 자리 잡기
             const spot = spotOf(pl, p);
-            if (spot) v += 0.06 * (R.hexDist(p, spot) - R.hexDist(c, spot));
+            if (spot && !goal) v += 0.06 * (R.hexDist(p, spot) - R.hexDist(c, spot));
             // 해결할 선수 주변 비워 주기
             if (pl.clear && isFocus(pl, h0)) v += pl.clear * (Math.min(4, R.hexDist(c, h0)) - Math.min(4, R.hexDist(p, h0)));
           }
@@ -225,6 +245,9 @@ const AI = (() => {
 
     const hold = R.holdInfo(s).p;
     const pl = planFor(s);
+    // 작전의 '만약'이 지금 권하는 볼 처리(아니면·압박 탈출은 빼고)
+    const tip = pl.prog.done ? null : P.read(s, pl.prog);
+    const tipTo = tip && tip.type === 'pass' && tip.why !== '아니면' && tip.why !== '압박 탈출' ? tip.to : null;
     // 해결할 선수가 볼을 갖고 있으면 조금 더 끌고 간다
     let best = { type: 'hold', v: (1 - hold) * KEEP * (isFocus(pl, h) ? 1.1 : 1) - hold * TURNOVER };
     for (const m of mates(s)) {
@@ -232,6 +255,7 @@ const AI = (() => {
       const evM = shotEV(s, m);
       let gain = R.canCatchShoot(s, m) ? Math.max(evM, KEEP) : KEEP + 0.3 * (evM - shotEV(s, h));
       if (isFocus(pl, m)) gain *= 1.2;                                    // 해결할 선수에게 볼을 준다
+      if (m.id === tipTo) gain *= READ;                                   // 작전이 권한 패스
       const v = (1 - risk) * gain - risk * TURNOVER + (Math.random() - 0.5) * 0.04;
       if (v > best.v) best = { type: 'pass', to: m.id, v };
     }
@@ -257,7 +281,7 @@ const AI = (() => {
     return best && best.v > base + 0.005 ? best : null;
   }
 
-  return { nextMove, decide, extraCell, react, threat, playName, PLAYS };
+  return { nextMove, decide, extraCell, react, threat, playName, BOOK };
 })();
 
 if (typeof module !== 'undefined') module.exports = AI;

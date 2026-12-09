@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
-<title>농구전술게임 농구오목</title>
+<title>농구게임</title>
 <script>document.write('<link rel="stylesheet" href="style.css?v=' + Date.now() + '">');</script>
 </head>
 <body>
@@ -45,7 +45,7 @@
 
   <section id="setup" hidden>
     <div class="sub">농구전술게임</div>
-    <h1>농구오목</h1>
+    <h1>농구게임</h1>
     <p class="vs">10점을 먼저 내면 승리 · 한 번의 공격은 6턴</p>
 
     <div id="modes">
@@ -147,7 +147,7 @@
   // 열 때마다 주소 뒤에 시각을 붙여 새로 받게 한다.
   (function () {
     var v = Date.now();
-    ['rules.js', 'ai.js', 'sprites.js', 'game.js'].forEach(function (name) {
+    ['rules.js', 'plays_data.js', 'plays.js', 'ai.js', 'sprites.js', 'game.js'].forEach(function (name) {
       document.write('<script src="' + name + '?v=' + v + '"><\/script>');
     });
   })();
