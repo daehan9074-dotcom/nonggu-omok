@@ -393,3 +393,42 @@ html.rot #app {
   transform-origin: 0 0; transform: rotate(90deg);
   padding: max(6px, env(safe-area-inset-right)) max(10px, env(safe-area-inset-top)) max(6px, env(safe-area-inset-left)) max(10px, env(safe-area-inset-bottom));
 }
+
+/* ───── 개발자 모드 (패턴 입력) ───── */
+#btnDev {
+  background: none; border: 1px dashed #4a5564; border-radius: 10px; margin-top: 6px; padding: 9px 16px;
+  color: #9aa5b4; font-size: 14px;
+}
+#devPanel {
+  position: absolute; inset: 0; z-index: 9;
+  background: #12161c; display: flex; flex-direction: column; gap: 10px;
+  padding: 20px 22px 16px; overflow-y: auto;
+}
+#devPanel[hidden] { display: none; }
+#devPanel h2 { margin: 0; font-size: 21px; }
+#devPanel .desc { margin: 0; font-size: 13px; color: #9aa5b4; line-height: 1.5; }
+#devPanel label { display: flex; flex-direction: column; gap: 5px; font-size: 13px; color: #c5ccd6; }
+#devPanel input, #devPanel select, #devPanel textarea {
+  background: #232a34; color: #eef1f5; border: 1px solid #36404d; border-radius: 8px;
+  padding: 10px 12px; font: inherit; font-size: 15px;
+}
+#devPanel .list { flex: 1; min-height: 80px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
+#devPanel .item { display: flex; align-items: center; gap: 8px; background: #1b212a; border-radius: 10px; padding: 10px 12px; }
+#devPanel .item > div { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+#devPanel .item small { color: #9aa5b4; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#devPanel button {
+  height: 44px; padding: 0 14px; border: 0; border-radius: 10px;
+  background: #232a34; color: #eef1f5; font-size: 14px; font-weight: 600;
+}
+#devPanel button.primary { background: #eef1f5; color: #12161c; }
+#devPanel button:disabled { opacity: .35; }
+#devPanel .row { display: flex; gap: 8px; margin-top: auto; flex-shrink: 0; }
+#devPanel .row button { flex: 1; }
+/* 개발자 모드 버튼 줄: 버튼이 많아 2열로 작게 놓는다 */
+#bar.dev { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+#bar.dev button { height: 40px; font-size: 13px; padding: 0 6px; min-width: 0; }
+#bar.dev .wide, #bar.dev button:only-child { grid-column: 1 / -1; }
+@media (orientation: landscape) {
+  html.land #bar.dev { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; align-content: end; width: min(30%, 240px); }
+  html.land #bar.dev button { height: 40px; font-size: 13px; width: auto; flex: none; }
+}

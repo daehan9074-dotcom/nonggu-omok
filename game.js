@@ -13,6 +13,7 @@
   const formation = { A: 'z23', B: 'z23' };
   const view = { selected: null, reach: null, passOpts: null, locked: false };
   let mode = 'pvp';                     // 'pvp' 둘이 번갈아 / 'ai' 파랑 팀을 AI가
+  const dev = { on: false };            // 개발자 모드(공격 패턴 입력) 상태
   let aiTimer = null;
   const disp = {};                      // 선수별 화면 표시 위치(이동 애니메이션)
   const ballDisp = { x: 0, y: 0 };
@@ -228,6 +229,7 @@
     syncBar();
     syncHint();
     syncOverlay();
+    if (dev.on) { devHud(); return; }
     aiSchedule();
   }
 
@@ -235,6 +237,7 @@
     const btn = (act, text, cls, disabled) =>
       `<button data-act="${act}" class="${cls}"${disabled ? ' disabled' : ''}>${text}</button>`;
     let html = '';
+    if (dev.on) { elBar.className = 'teamA dev'; elBar.innerHTML = devBar(); return; }
     if (S.phase === 'move') {
       html += btn('undo', '되돌리기', 'ghost', S.history.length === 0);
       html += btn('end', S.after ? '패스 후 이동 끝' : S.turnRole === 'O' ? '이동 끝 · 볼 처리' : '수비 턴 종료', 'primary', !R.canEnd(S));
@@ -291,6 +294,7 @@
 
   function syncHint() {
     let t = '';
+    if (dev.on) { elHint.textContent = devHint(); return; }
     if (aiTurn()) {
       // AI가 공격할 때는 이번에 쓰는 작전 이름을 보여 준다
       const play = S.offense === AI_TEAM ? `AI 작전: ${AI.playName(S)} · ` : '';
@@ -1161,6 +1165,7 @@
     const inReach = cell && view.reach && view.reach.has(R.key(cell.q, cell.r));
     if (hit && !inReach) cell = R.cells.get(R.key(hit.q, hit.r));
     const p = cell && R.playerAt(S, cell.q, cell.r);
+    if (dev.on) { devPointer(cell, p); return; }
 
     if ((S.phase === 'action' || S.phase === 'catch') && view.passOpts) {
       if (p && view.passOpts.has(p.id)) doAct({ type: 'pass', to: p.id });
@@ -1272,6 +1277,7 @@
   elBar.addEventListener('click', e => {
     const b = e.target.closest('button');
     if (!b || b.disabled || view.locked || aiTurn()) return;
+    if (dev.on) { devAct(b.dataset.act); return; }
     switch (b.dataset.act) {
       case 'undo': R.undo(S); select(null); syncUi(); break;
       case 'end': view.note = ''; select(null); R.endMoves(S); refresh(); break;
@@ -1484,6 +1490,7 @@
 
   function startGame() {
     clearTimeout(aiTimer); aiTimer = null;
+    clearTimeout(dev.timer); dev.on = false;
     view.shot = null; view.replay = null; tape.poss = -1; tape.frames = [];
     view.fx = []; view.shake = null; view.swish = null; view.stealBy = null; view.stealFlash = null; view.stopUntil = 0;
     S = R.newGame(formation, (Math.random() * 0x7fffffff) | 0, builds);
@@ -1499,7 +1506,7 @@
   }
 
   $('btnStart').addEventListener('click', startGame);
-  $('btnExit').addEventListener('click', () => { clearTimeout(aiTimer); aiTimer = null; showSetup(); });
+  $('btnExit').addEventListener('click', () => { clearTimeout(aiTimer); aiTimer = null; clearTimeout(dev.timer); dev.on = false; elDev.hidden = true; showSetup(); });
   for (const b of document.querySelectorAll('#modes button')) {
     b.addEventListener('click', () => { mode = b.dataset.mode; syncMode(); });
   }
@@ -1516,8 +1523,285 @@
   for (const b of document.querySelectorAll('.btnHelp')) b.addEventListener('click', () => { elHelp.hidden = false; });
   $('helpClose').addEventListener('click', () => { elHelp.hidden = true; });
 
+  // ───────── 개발자 모드: 공격 패턴 입력 ─────────
+  // 전술판처럼 턴·이동력 제한 없이 선수를 옮기고 패스·슛을 넣어 한 장면씩 기록한다.
+  // 기록은 이 기기(localStorage)에 쌓이고, 내보내기로 json 파일을 받는다. 이 데이터로 게임 규칙을 고친다.
+  //   패턴 = { id, 이름, 메모, 분류, 만든 때, 수비 대형, 시작: {선수: [열, 줄]}, 볼, 장면: [{ 메모, 동작: [...] }] }
+  //   동작 = { 종류:'이동', 선수, 에서:[열,줄], 로:[열,줄], 볼(드리블이면 true) } / { 종류:'패스', 에서, 로 } / { 종류:'슛', 선수, 자리, 점수 }
+  //   한 장면 = 같은 순간에 일어나는 움직임 묶음. [다음 장면]으로 끊는다.
+  const DEV_KEY = 'nonggu-patterns-v1';
+  const DEV_FORMS = ['man', 'z23', 'z32', 'match', 'none'];
+  const DEV_KINDS = ['2인 액션', '오프볼', '세트', '모션', '전환', '특수', '기타'];
+  const elDev = $('devPanel');
+  const colRow = p => [p.q + (p.r + (p.r & 1)) / 2, p.r];
+  const fromColRow = ([c, r]) => ({ q: c - (r + (r & 1)) / 2, r });
+  const devLoad = () => { try { return JSON.parse(localStorage.getItem(DEV_KEY) || '[]'); } catch (e) { return []; } };
+  const devStore = list => { try { localStorage.setItem(DEV_KEY, JSON.stringify(list)); return true; } catch (e) { return false; } };
+  const esc = t => String(t == null ? '' : t).replace(/[&<>"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
+
+  function devOpen() {
+    clearTimeout(aiTimer); aiTimer = null;
+    clearTimeout(dev.timer);
+    view.shot = null; view.replay = null; view.fx = []; view.says = [];
+    Object.assign(dev, { on: true, stage: 'setup', form: 'man', pick: null, pat: null, all: null });
+    devFresh();
+    Sprites.warm();
+    elSetup.hidden = true; elOverlay.hidden = true;
+    flipped = false; view.locked = false;
+    snap(); resize(); syncUi();
+  }
+
+  // 새 판: 공격은 기본 자리, 수비는 고른 대형(없음이면 뺀다)
+  function devFresh() {
+    S = R.newGame({ A: 'man', B: dev.form === 'none' ? 'man' : dev.form }, 1, builds);
+    S.phase = 'dev';
+    dev.all = S.players.slice();
+    if (dev.form === 'none') S.players = S.players.filter(p => p.team === 'A');
+    window.__game.state = S;
+    devSelect(null);
+  }
+
+  function devSelect(id) {
+    view.selected = id; view.reach = null; view.costly = null; view.driveCells = null; view.closeCells = null; view.preview = null; view.passOpts = null;
+  }
+  const devScene = () => dev.pat['장면'][dev.pat['장면'].length - 1];
+  const devCount = () => dev.pat['장면'].reduce((n, sc) => n + sc['동작'].length, 0);
+
+  function devStart() {
+    const start = {};
+    for (const p of S.players) start[p.id] = colRow(p);
+    dev.pat = { id: 'p' + Date.now().toString(36), '이름': '', '메모': '', '분류': DEV_KINDS[0], '만든 때': new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16),
+      '수비 대형': dev.form === 'none' ? '없음' : R.FORMATIONS[dev.form].name, '시작': start, '볼': S.ball, '장면': [{ '메모': '', '동작': [] }] };
+    dev.stage = 'rec'; dev.pick = null;
+    devSelect(null);
+  }
+
+  function devMove(p, cell) {
+    const from = colRow(p);
+    p.q = cell.q; p.r = cell.r;
+    if (dev.stage !== 'rec') return;
+    const acts = devScene()['동작'], last = acts[acts.length - 1];
+    // 같은 장면에서 같은 선수를 이어서 옮기면 한 번의 이동으로 본다
+    if (last && last['종류'] === '이동' && last['선수'] === p.id) last['로'] = colRow(p);
+    else acts.push({ '종류': '이동', '선수': p.id, '에서': from, '로': colRow(p), ...(S.ball === p.id ? { '볼': true } : {}) });
+  }
+
+  function devPass(to) {
+    if (dev.stage === 'rec') devScene()['동작'].push({ '종류': '패스', '에서': S.ball, '로': to.id });
+    S.ball = to.id;
+  }
+
+  function devShot() {
+    const h = R.byId(S, S.ball), info = R.shotInfo(S, h);
+    devScene()['동작'].push({ '종류': '슛', '선수': h.id, '자리': colRow(h), '점수': info.pts, '거리': +info.dist.toFixed(1) });
+    say(h.id, info.zone === 'inside' ? '골밑슛' : info.pts === 3 ? '3점슛' : '미들슛');
+  }
+
+  function devUndo() {
+    const scenes = dev.pat['장면'];
+    let sc = devScene();
+    if (!sc['동작'].length && scenes.length > 1) { scenes.pop(); return; }   // 빈 장면이면 장면 나누기를 되돌린다
+    const a = sc['동작'].pop();
+    if (!a) return;
+    if (a['종류'] === '이동') { const p = R.byId(S, a['선수']), c = fromColRow(a['에서']); p.q = c.q; p.r = c.r; }
+    else if (a['종류'] === '패스') S.ball = a['에서'];
+  }
+
+  // 시작 배치로 되돌린다
+  function devPlace(pat) {
+    S.players = dev.all.filter(p => pat['시작'][p.id]);
+    for (const p of S.players) { const c = fromColRow(pat['시작'][p.id]); p.q = c.q; p.r = c.r; }
+    S.ball = pat['볼'];
+  }
+
+  // 재생: 장면마다 이동은 한꺼번에, 패스·슛은 차례로
+  function devPlay(pat) {
+    clearTimeout(dev.timer);
+    dev.playing = pat; dev.back = dev.stage === 'play' ? dev.back : dev.stage; dev.stage = 'play'; dev.scene = 0;
+    devSelect(null); devPlace(pat); snap(); syncUi(); requestDraw();
+    const steps = [];
+    pat['장면'].forEach((sc, i) => {
+      const moves = sc['동작'].filter(a => a['종류'] === '이동'), rest = sc['동작'].filter(a => a['종류'] !== '이동');
+      // 패스 전의 이동과 패스 뒤의 이동이 섞여 있으면 기록한 순서대로 묶는다
+      let group = [];
+      const flush = () => { if (group.length) { const g = group; steps.push({ i, wait: 950, run: () => { for (const a of g) { const p = R.byId(S, a['선수']), c = fromColRow(a['로']); if (p) { p.q = c.q; p.r = c.r; } } } }); group = []; } };
+      for (const a of sc['동작']) {
+        if (a['종류'] === '이동') { group.push(a); continue; }
+        flush();
+        if (a['종류'] === '패스') steps.push({ i, wait: 650, run: () => { S.ball = a['로']; } });
+        else steps.push({ i, wait: 900, run: () => say(a['선수'], a['점수'] === 3 ? '3점슛' : a['거리'] <= 3 ? '골밑슛' : '미들슛') });
+      }
+      flush();
+      if (!moves.length && !rest.length) steps.push({ i, wait: 300, run: () => {} });
+    });
+    let n = 0;
+    const next = () => {
+      if (!dev.on || dev.stage !== 'play') return;
+      if (n >= steps.length) { dev.scene = pat['장면'].length; dev.stage = 'done'; syncUi(); requestDraw(); return; }
+      const st = steps[n++];
+      dev.scene = st.i; st.run(); syncUi(); requestDraw();
+      dev.timer = setTimeout(next, st.wait);
+    };
+    dev.timer = setTimeout(next, 700);
+  }
+
+  function devBar() {
+    const btn = (act, text, cls, disabled) => `<button data-act="${act}" class="${cls}"${disabled ? ' disabled' : ''}>${text}</button>`;
+    if (dev.stage === 'setup') {
+      const form = dev.form === 'none' ? '수비 없음' : R.FORMATIONS[dev.form].name;
+      return btn('dForm', `수비: ${form}`, 'ghost') + btn('dBall', dev.pick === 'ball' ? '볼 줄 선수를 누르세요' : '볼 주기', 'ghost') +
+        btn('dList', `저장한 패턴 ${devLoad().length}`, 'ghost small') + btn('dStart', '기록 시작', 'primary');
+    }
+    if (dev.stage === 'rec') {
+      const sc = devScene(), any = devCount() > 0;
+      return btn('dUndo', '되돌리기', 'ghost', !any && dev.pat['장면'].length === 1) + btn('dCancel', '기록 취소', 'ghost small') +
+        btn('dMemo', sc['메모'] ? '장면 메모 ✓' : '장면 메모', 'ghost') + btn('dSave', '끝 · 저장', 'primary', !any) +
+        btn('dPass', dev.pick === 'pass' ? '받을 선수?' : '패스', 'ghost') + btn('dShot', '슛', 'shoot') +
+        btn('dNext', `다음 장면 (${dev.pat['장면'].length} → ${dev.pat['장면'].length + 1})`, 'ghost wide', !sc['동작'].length);
+    }
+    if (dev.stage === 'play') return btn('dStop', '재생 멈춤', 'ghost');
+    return btn('dReplay', '다시 재생', 'ghost') + btn('dList', '패턴 목록', 'ghost') + btn('dNew', dev.back === 'rec' ? '기록으로 돌아가기' : '새 패턴', 'primary');
+  }
+
+  function devHint() {
+    if (dev.stage === 'setup') {
+      if (dev.pick === 'ball') return '볼을 가질 공격수를 누르세요';
+      return view.selected ? `${label(R.byId(S, view.selected))} · 옮길 칸을 누르세요 (제한 없음)`
+        : '배치: 선수를 누르고 옮길 칸을 누르면 시작 자리가 정해집니다 · 수비 대형과 볼 가진 선수를 정한 뒤 [기록 시작]';
+    }
+    if (dev.stage === 'rec') {
+      if (dev.pick === 'pass') return `${R.byId(S, S.ball).num}번의 패스: 받을 공격수를 누르세요 (다시 [패스]를 누르면 취소)`;
+      if (view.selected) return `${label(R.byId(S, view.selected))} · 옮길 칸을 누르세요 (턴·이동력 제한 없음${view.selected === S.ball ? ' · 볼 가진 선수 = 드리블' : ''})`;
+      const sc = devScene();
+      return `장면 ${dev.pat['장면'].length} 기록 중 (동작 ${sc['동작'].length}개) · 같은 순간에 일어나는 움직임을 다 넣고 [다음 장면] · 수비도 옮길 수 있습니다`;
+    }
+    const pat = dev.playing, n = pat['장면'].length;
+    if (dev.stage === 'play') { const sc = pat['장면'][Math.min(dev.scene, n - 1)]; return `재생 ${Math.min(dev.scene + 1, n)}/${n} 장면${sc['메모'] ? ' · ' + sc['메모'] : ''}`; }
+    return `재생 끝 · ${pat['이름'] || '(이름 없음)'} · ${n}장면`;
+  }
+
+  function devHud() {
+    elPhase.textContent = '개발자 모드 · 패턴 입력';
+    elPhase.className = 'teamA';
+    elPips.innerHTML = '';
+    elPoss.textContent = `저장 ${devLoad().length}개`;
+    elClock.textContent = dev.stage === 'setup' ? '배치' : dev.stage === 'rec' ? `기록 · 장면 ${dev.pat['장면'].length}` : '재생';
+    elClock.classList.remove('last');
+  }
+
+  function devPointer(cell, p) {
+    if (dev.stage !== 'setup' && dev.stage !== 'rec') return;
+    if (dev.pick) {
+      if (p && p.team === 'A' && p.id !== S.ball) { if (dev.pick === 'pass') devPass(p); else S.ball = p.id; }
+      dev.pick = null; devSelect(null); syncUi(); requestDraw();
+      return;
+    }
+    const sel = view.selected && R.byId(S, view.selected);
+    if (sel && cell && !p) { devMove(sel, cell); devSelect(null); }
+    else if (p) devSelect(sel && sel.id === p.id ? null : p.id);
+    else devSelect(null);
+    syncUi(); requestDraw();
+  }
+
+  function devAct(act) {
+    switch (act) {
+      case 'dForm': dev.form = DEV_FORMS[(DEV_FORMS.indexOf(dev.form) + 1) % DEV_FORMS.length]; { const keep = S.players.filter(p => p.team === 'A').map(p => [p.id, p.q, p.r]), ball = S.ball; devFresh(); for (const [id, q, r] of keep) { const p = R.byId(S, id); p.q = q; p.r = r; } S.ball = ball; } snap(); break;
+      case 'dBall': dev.pick = dev.pick === 'ball' ? null : 'ball'; devSelect(null); break;
+      case 'dStart': devStart(); break;
+      case 'dPass': dev.pick = dev.pick === 'pass' ? null : 'pass'; devSelect(null); break;
+      case 'dShot': dev.pick = null; devShot(); break;
+      case 'dNext': dev.pick = null; devSelect(null); dev.pat['장면'].push({ '메모': '', '동작': [] }); break;
+      case 'dUndo': dev.pick = null; devSelect(null); devUndo(); break;
+      case 'dMemo': { const sc = devScene(), t = window.prompt(`장면 ${dev.pat['장면'].length} 메모 (예: 센터가 스크린, 1번이 스크린 타고 돌파)`, sc['메모'] || ''); if (t !== null) sc['메모'] = t.trim(); break; }
+      case 'dCancel': if (devCount() === 0 || window.confirm('지금 기록을 버리고 배치로 돌아갈까요?')) { devPlace(dev.pat); dev.pat = null; dev.stage = 'setup'; dev.pick = null; devSelect(null); snap(); } break;
+      case 'dSave': devPanel('save'); return;
+      case 'dList': devPanel('list'); return;
+      case 'dStop': clearTimeout(dev.timer); dev.stage = 'done'; break;
+      case 'dReplay': devPlay(dev.playing); return;
+      case 'dNew':
+        if (dev.back === 'rec' && dev.pat) { dev.stage = 'rec'; devPlace(dev.pat); for (const sc of dev.pat['장면']) for (const a of sc['동작']) { if (a['종류'] === '이동') { const p = R.byId(S, a['선수']), c = fromColRow(a['로']); p.q = c.q; p.r = c.r; } else if (a['종류'] === '패스') S.ball = a['로']; } }
+        else { dev.pat = null; dev.stage = 'setup'; devFresh(); }
+        snap(); break;
+    }
+    syncUi(); requestDraw();
+  }
+
+  // 저장·목록 창
+  function devPanel(kind) {
+    dev.panel = kind;
+    let html = '';
+    if (kind === 'save') {
+      const pat = dev.pat, shots = pat['장면'].reduce((n, sc) => n + sc['동작'].filter(a => a['종류'] === '슛').length, 0);
+      html = `<h2>패턴 저장</h2>
+        <p class="desc">${pat['장면'].filter(sc => sc['동작'].length).length}장면 · 동작 ${devCount()}개${shots ? '' : ' · 슛 없음'} · 수비 ${esc(pat['수비 대형'])}</p>
+        <label>이름<input id="devName" maxlength="40" placeholder="예: 혼즈 엘보 픽앤롤" value="${esc(pat['이름'])}"></label>
+        <label>분류<select id="devKind">${DEV_KINDS.map(kd => `<option${kd === pat['분류'] ? ' selected' : ''}>${kd}</option>`).join('')}</select></label>
+        <label>메모 (언제 쓰는지, 핵심 포인트, 출처)<textarea id="devMemo" rows="4" placeholder="예: 맨투맨 상대로. 4번이 스크린 뒤 팝, 수비가 스위치하면 5번 미스매치">${esc(pat['메모'])}</textarea></label>
+        <div class="row"><button data-dev="back">계속 기록</button><button data-dev="preview">재생해 보기</button><button data-dev="doSave" class="primary">저장</button></div>`;
+    } else {
+      const list = devLoad();
+      html = `<h2>저장한 패턴 ${list.length}개</h2>
+        <p class="desc">이 기기에만 저장됩니다. [내보내기]로 파일을 받아 두세요(받은 파일로 게임 규칙을 분석합니다).</p>
+        <div class="list">${list.length ? list.map((p, i) => `<div class="item"><div><b>${esc(p['이름'] || '(이름 없음)')}</b><small>${esc(p['분류'])} · ${p['장면'].length}장면 · 수비 ${esc(p['수비 대형'])} · ${esc((p['만든 때'] || '').replace('T', ' '))}</small>${p['메모'] ? `<small>${esc(p['메모'])}</small>` : ''}</div>
+          <button data-dev="play" data-i="${i}">재생</button><button data-dev="del" data-i="${i}">삭제</button></div>`).join('') : '<p class="desc">아직 없습니다.</p>'}</div>
+        <div class="row"><button data-dev="import">가져오기</button><button data-dev="export"${list.length ? '' : ' disabled'}>내보내기 (파일)</button><button data-dev="back" class="primary">닫기</button></div>
+        <input id="devFile" type="file" accept=".json,application/json" hidden>`;
+    }
+    elDev.innerHTML = html;
+    elDev.hidden = false;
+  }
+
+  elDev.addEventListener('click', e => {
+    const b = e.target.closest('button[data-dev]');
+    if (!b) return;
+    const act = b.dataset.dev, list = devLoad();
+    const take = () => { dev.pat['이름'] = $('devName').value.trim(); dev.pat['분류'] = $('devKind').value; dev.pat['메모'] = $('devMemo').value.trim(); };
+    if (act === 'back') { if (dev.panel === 'save') take(); elDev.hidden = true; }
+    else if (act === 'preview') { take(); elDev.hidden = true; devPlay(dev.pat); }
+    else if (act === 'doSave') {
+      take();
+      if (!dev.pat['이름']) { $('devName').focus(); $('devName').placeholder = '이름을 적어 주세요'; return; }
+      dev.pat['장면'] = dev.pat['장면'].filter(sc => sc['동작'].length);
+      const i = list.findIndex(p => p.id === dev.pat.id);
+      if (i >= 0) list[i] = dev.pat; else list.push(dev.pat);
+      if (!devStore(list)) { window.alert('저장하지 못했습니다(저장 공간 부족). 내보내기로 파일을 받은 뒤 오래된 패턴을 지워 주세요.'); return; }
+      dev.pat = null; dev.stage = 'setup'; devFresh(); snap(); syncUi(); requestDraw();
+      devPanel('list');
+    }
+    else if (act === 'play') { elDev.hidden = true; devPlay(list[+b.dataset.i]); }
+    else if (act === 'del') { if (window.confirm(`'${list[+b.dataset.i]['이름']}' 패턴을 지울까요?`)) { list.splice(+b.dataset.i, 1); devStore(list); devPanel('list'); syncUi(); } }
+    else if (act === 'export') {
+      const d = new Date(), z = n => String(n).padStart(2, '0');
+      const name = `농구패턴_${d.getFullYear()}${z(d.getMonth() + 1)}${z(d.getDate())}_${z(d.getHours())}${z(d.getMinutes())}.json`;
+      const text = JSON.stringify({ '형식': '농구게임 패턴 v1', '격자': '육각 [열, 줄] · 줄 0이 골대 쪽', '내보낸 때': d.toISOString(), '패턴': list }, null, 1);
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+      a.download = name; document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 3000);
+    }
+    else if (act === 'import') $('devFile').click();
+  });
+  elDev.addEventListener('change', e => {
+    if (e.target.id !== 'devFile' || !e.target.files[0]) return;
+    const rd = new FileReader();
+    rd.onload = () => {
+      try {
+        const data = JSON.parse(rd.result), inc = Array.isArray(data) ? data : data['패턴'];
+        if (!Array.isArray(inc)) throw new Error('형식');
+        const list = devLoad();
+        let add = 0;
+        for (const p of inc) { if (!p || !p.id || !Array.isArray(p['장면']) || !p['시작']) continue; const i = list.findIndex(x => x.id === p.id); if (i >= 0) list[i] = p; else { list.push(p); add++; } }
+        devStore(list);
+        devPanel('list'); syncUi();
+        window.alert(`패턴 ${add}개를 새로 가져왔습니다.`);
+      } catch (err) { window.alert('패턴 파일이 아닙니다.'); }
+    };
+    rd.readAsText(e.target.files[0]);
+  });
+  $('btnDev').addEventListener('click', devOpen);
+
   // 자동 검사용
-  window.__game = { state: null, toScreen, view, builds, tape, spriteOf, isRotated: () => rotated, disp, startShot, requestDraw, autoStep: () => { if (S && !view.locked && S.phase !== 'result' && S.phase !== 'over') aiStep(true); } };
+  window.__game = { state: null, toScreen, view, builds, tape, spriteOf, isRotated: () => rotated, disp, startShot, requestDraw, dev, autoStep: () => { if (S && !view.locked && S.phase !== 'result' && S.phase !== 'over') aiStep(true); } };
 
   showSetup();
 })();
