@@ -111,19 +111,34 @@ const AI = (() => {
       cut: 0, cutters: [], spots: {}, clear: 0, bar: 0, pat: { id: pat.id, acts, off: false, wait: 0, turn: null } };
   }
 
-  // 지금 할 일: 다음 볼 처리(nb) 전에 끝내야 하는 이동들(pend, 선수마다 첫 번째 것). 도착한 이동은 끝난 것으로 표시한다
+  // 지금 할 일. 도착한 이동은 끝난 것으로 표시한다
+  //  nb    다음 볼 처리(패스·슛)
+  //  pend  이번에 움직일 이동들(선수마다 첫 번째 것). 볼 처리와 상관없는 선수는 볼 처리를 기다리지 않고 자기 이동을 이어 간다.
+  //        볼 처리에 끼는 선수(주는·받는·쏘는 선수)는 그 볼 처리가 끝나야 그다음 이동을 한다
+  //  ready 다음 볼 처리에 끼는 선수들이 제자리에 왔는가(다른 선수의 이동은 기다리지 않는다)
   function patState(s, pl) {
-    const first = new Set(), pend = [];
-    let nb = null;
+    const held = new Set(), first = new Set(), pend = [];
+    let nb = null, ready = true;
     for (const a of pl.pat.acts) {
       if (a.done) continue;
-      if (a.type !== 'move') { nb = a; break; }
-      if (first.has(a.num)) continue;
+      if (a.type !== 'move') {
+        if (!nb) nb = a;
+        for (const n of a.type === 'pass' ? [a.from, a.to] : [a.num]) held.add(n);
+        continue;
+      }
+      if (first.has(a.num) || held.has(a.num)) continue;
       const p = byNum(s, a.num);
       if (p.q === a.to.q && p.r === a.to.r) { a.done = true; continue; }
       first.add(a.num); pend.push(a);
+      if (!nb) ready = false;          // 볼 처리 앞의 이동
     }
-    return { nb, pend };
+    // 볼 처리 앞의 이동 중 그 볼 처리와 상관없는 선수의 것은 기다리지 않는다
+    if (nb && !ready) {
+      const inv = nb.type === 'pass' ? [nb.from, nb.to] : [nb.num];
+      const before = pl.pat.acts.slice(0, pl.pat.acts.indexOf(nb));
+      ready = !before.some(a => !a.done && a.type === 'move' && inv.includes(a.num));
+    }
+    return { nb, pend, ready: !!nb && ready };
   }
 
   // goal 까지의 실제 거리(상대 선수는 못 지나간다)를 돌려주는 함수
@@ -408,7 +423,7 @@ const AI = (() => {
 
   // 패턴을 따라 두는 중의 볼 처리. null 을 돌려주면 패턴을 접고 평소대로 고른다
   function patDecide(s, pl, h) {
-    const st = patState(s, pl), nb = st.nb, ready = nb && st.pend.length === 0;
+    const st = patState(s, pl), nb = st.nb, ready = st.ready;
     const quit = why => { pl.pat.off = true; pl.pat.why = why + ' (' + pl.pat.acts.filter(a => a.done).length + '/' + pl.pat.acts.length + ')'; return null; };
     if (!nb) return quit('할 일 끝');
     if (s.phase === 'catch') {

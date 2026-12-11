@@ -810,16 +810,17 @@ const Rules = (() => {
   // ───────── 보유: 붙어 있는 수비 수만큼 볼을 뺏길 위험(트랩) ─────────
   function holdInfo(s) {
     const h = byId(s, s.ball);
-    let p = 0, threat = null, worst = 0, n = 0;
+    let p = 0, threat = null, worst = 0;
+    const near = [];
     for (const df of defenders(s)) {
       if (hexDist(h, df) !== 1) continue;
       const r = HOLD_STEAL * clamp(1 + (df.stats.steal - 65) / 100, 0.5, 1.5);
-      p += r; n++;
+      p += r; near.push(df);
       if (r > worst) { worst = r; threat = df.id; }
     }
     p *= clamp(1 - (h.stats.dribble - 70) / 100, 0.6, 1.4);
-    // 둘 이상에게 둘러싸이면 볼을 지키기 어렵다
-    const trapped = n >= 2;
+    // 양쪽에서 에워싸이면 볼을 지키기 어렵다. 같은 쪽에 나란히 선 둘(서로 옆 칸)은 에워싼 것이 아니다
+    const trapped = near.some(a => near.some(b => a !== b && hexDist(a, b) >= 2));
     if (trapped) p *= HOLD_TRAP;
     return { p: clamp(p, 0, trapped ? HOLD_MAX : HOLD_MAX_SOLO), threat, trapped };
   }
