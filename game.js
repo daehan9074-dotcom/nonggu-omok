@@ -1257,7 +1257,7 @@
     const ph = S.phase;
     if (ph === 'move') {
       const m = AI.nextMove(S);
-      if (m) { R.move(S, m.id, m.q, m.r); syncUi(); requestDraw(); }
+      if (m) { R.move(S, m.id, m.q, m.r, m.kind); syncUi(); requestDraw(); }
       else if (!R.canEnd(S) && S.history.length) { while (S.history.length) R.undo(S); syncUi(); requestDraw(); }   // 3초 룰에 막혔으면 이번 턴을 처음부터 다시
       else { view.note = ''; R.endMoves(S); refresh(); }
     } else if (ph === 'action' || ph === 'catch') {
@@ -1554,7 +1554,8 @@
   const colRow = p => [p.q + (p.r + (p.r & 1)) / 2, p.r];
   const fromColRow = ([c, r]) => ({ q: c - (r + (r & 1)) / 2, r });
   const devLoad = () => { try { return JSON.parse(localStorage.getItem(DEV_KEY) || '[]'); } catch (e) { return []; } };
-  const devStore = list => { try { localStorage.setItem(DEV_KEY, JSON.stringify(list)); return true; } catch (e) { return false; } };
+  // 저장한 패턴은 바로 AI 에게도 알려 준다(AI 가 그 패턴으로 공격한다)
+  const devStore = list => { try { localStorage.setItem(DEV_KEY, JSON.stringify(list)); if (AI.setPatterns) AI.setPatterns(list); return true; } catch (e) { return false; } };
   const esc = t => String(t == null ? '' : t).replace(/[&<>"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
 
   function devOpen() {
@@ -1817,6 +1818,7 @@
     rd.readAsText(e.target.files[0]);
   });
   $('btnDev').addEventListener('click', devOpen);
+  if (AI.setPatterns) AI.setPatterns(devLoad());
 
   // 자동 검사용
   window.__game = { state: null, toScreen, view, builds, tape, spriteOf, isRotated: () => rotated, disp, startShot, requestDraw, dev, autoStep: () => { if (S && !view.locked && S.phase !== 'result' && S.phase !== 'over') aiStep(true); } };

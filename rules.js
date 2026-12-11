@@ -611,6 +611,7 @@ const Rules = (() => {
     s.mustOut = s.players
       .filter(p => p.team === s.offense && (p.paint || 0) >= PAINT_LIMIT && inPaint(p) &&
         [...reachable(s, p).values()].some(c => !inPaint(c)))            // 나갈 길이 아예 없으면 예외
+      .slice(0, MAX_MOVES)                                               // 한 턴에 움직일 수 있는 인원까지만(넷 이상이면 나머지는 다음 턴)
       .map(p => p.id);
   }
 

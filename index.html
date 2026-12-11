@@ -150,7 +150,7 @@
   // 열 때마다 주소 뒤에 시각을 붙여 새로 받게 한다.
   (function () {
     var v = Date.now();
-    ['rules.js', 'plays_data.js', 'plays.js', 'ai.js', 'sprites.js', 'game.js'].forEach(function (name) {
+    ['rules.js', 'plays_data.js', 'plays.js', 'patterns_data.js', 'ai.js', 'sprites.js', 'game.js'].forEach(function (name) {
       document.write('<script src="' + name + '?v=' + v + '"><\/script>');
     });
   })();
