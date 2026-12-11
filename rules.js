@@ -111,6 +111,16 @@ const Rules = (() => {
   const CUT_RANGE = 3.5;      // 골대에서 이 거리(m) 안으로 파고들어야 컷인
   const REBOUND_CLOCK = 3;    // 공격 리바운드 뒤 다시 주어지는 턴
   const WIN_SCORE = 10;       // 이 점수를 먼저 내는 팀이 이긴다
+  // 오프볼 움직임 종류: 볼 없는 공격수가 이동할 때 고른다. 종류마다 갈 수 있는 칸의 모양이 다르다
+  //  · 컷인(cut): 골대 쪽으로 좁고 긴 부채꼴. 못 받으면 다음 턴 이동이 1칸 준다
+  //  · 스윙(swing): 골대와의 거리를 유지하며 옆으로 도는 띠(페인트존 밖). 그 턴에는 패스를 못 받는다
+  const KIND_BONUS = 2;       // 컷인·스윙으로 더 가는 칸 수
+  const CUT_COS = Math.cos(Math.PI / 4);   // 컷인 부채꼴: 골대 방향에서 좌우 45도
+  const SWING_BAND = 1.2;     // 스윙 띠: 출발할 때의 골대 거리에서 이만큼(m) 안
+  const CUT_TIRED = 1;        // 컷인하고 볼을 못 받은 선수가 다음 턴에 덜 가는 칸 수
+  const CUT_PATH_COS = Math.cos(Math.PI * 80 / 180);   // 컷인으로 지나가는 길은 좌우 80도까지(도착 칸은 45도 안)
+  const CUT_SHADOW_COS = Math.cos(Math.PI / 9);   // 컷인은 수비 정면 바로 뒤(좌우 20도)만 막힌다. 옆으로는 스쳐 지나간다
+  const KINDS = { cut: '컷인', swing: '스윙' };
 
   const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
   const other = t => (t === 'A' ? 'B' : 'A');
@@ -152,7 +162,7 @@ const Rules = (() => {
     const place = (t, list) => {
       for (const [num, col, r] of list) {
         const p = byId(s, t + num);
-        p.q = colToQ(col, r); p.r = r; p.moved = false; p.paint = 0;
+        p.q = colToQ(col, r); p.r = r; p.moved = false; p.paint = 0; p.did = null; p.tired = false;
       }
     };
     place(team, START_O);
@@ -183,6 +193,7 @@ const Rules = (() => {
   function moveRange(s, p) {
     let n = p.move;
     if (s.ball === p.id) n -= 1;         // 드리블 중에는 1칸 덜 간다
+    else if (p.tired && p.team === s.offense && s.phase === 'move') n = Math.max(1, n - CUT_TIRED);   // 컷인하고 못 받았다
     if (s.phase === 'drive' && s.ball === p.id) n = DRIVE_MOVE;   // 드리블 돌파: 추가 이동
     if (s.phase === 'offmove' && s.offMover === p.id) n = DRIVE_MOVE;   // 오프볼 스크린: 추가 이동
     return n;
@@ -422,20 +433,42 @@ const Rules = (() => {
   }
 
   // 그 칸이 어느 수비의 뒷공간인가
-  function inShadow(guard, cell) {
+  function inShadow(guard, cell, cos = SHADOW_COS) {
     const vx = cell.x - guard.x, vy = cell.y - guard.y, len = Math.hypot(vx, vy);
-    return guard.list.some(g => len > g.dist + 0.3 && (vx * g.ux + vy * g.uy) / len >= SHADOW_COS &&
+    return guard.list.some(g => len > g.dist + 0.3 && (vx * g.ux + vy * g.uy) / len >= cos &&
       !(g.scr && g.scr.some(t => hexDist(t, cell) === 1)));
   }
 
   const guarded = (s, p) => guardLimit(s, p) !== null;
 
-  function reachable(s, p) {
-    const max = moveRange(s, p);
+  // 오프볼 움직임 종류를 쓸 수 있는가: 공격 턴의 이동 단계에서 볼 없는 공격수만
+  const kindOk = (s, p, kind) => !!KINDS[kind] && s.phase === 'move' && s.turnRole === 'O' && p.team === s.offense && s.ball !== p.id;
+
+  // 그 종류의 모양 안에 있는 칸인가 (출발 자리 from 기준)
+  //  loose: 지나가는 길로 쓸 수 있는가(컷인은 붙은 수비를 옆으로 돌아 들어갈 수 있게 좌우 80도까지)
+  function inKind(kind, from, c, loose) {
+    const a = center(from.q, from.r), b = center(c.q, c.r);
+    const d0 = Math.hypot(a.x - RIM.x, a.y - RIM.y), d1 = Math.hypot(b.x - RIM.x, b.y - RIM.y);
+    if (kind === 'cut') {
+      const vx = b.x - a.x, vy = b.y - a.y, len = Math.hypot(vx, vy);
+      if (len < 0.01 || d0 < 0.01) return false;
+      const cos = (vx * (RIM.x - a.x) + vy * (RIM.y - a.y)) / (len * d0);
+      if (loose) return cos >= CUT_PATH_COS;
+      return d1 < d0 - 0.2 && cos >= CUT_COS - 0.02;
+    }
+    if (kind === 'swing') return Math.abs(d1 - d0) <= SWING_BAND && !inPaint(c);
+    return false;
+  }
+
+  function reachable(s, p, kind) {
+    if (kind && !kindOk(s, p, kind)) return new Map();
+    const max = moveRange(s, p) + (kind ? KIND_BONUS : 0);
+    const from = { q: p.q, r: p.r };
     const best = new Map([[key(p.q, p.r), 0]]);
     const open = [[p.q, p.r, 0]];
     const out = new Map();
-    const trail = trailLimit(s, p), guard = guardLimit(s, p), rush = closing(s, p), seal = sealLimit(s, p);
+    const trail = trailLimit(s, p), rush = closing(s, p), seal = sealLimit(s, p);
+    const guard = kind === 'swing' ? null : guardLimit(s, p);      // 스윙은 수비에게서 멀어지는 움직임이라 뒷공간 제한이 없다
     const defending = p.team !== s.offense && s.phase === 'move';
 
     while (open.length) {
@@ -450,7 +483,8 @@ const Rules = (() => {
         if (seal && inShadow(seal, cells.get(k))) continue;
         if (defending && wallBetween(s, q, r, nq, nr)) continue;   // 붙어 선 공격수 둘 사이는 못 지나간다
         if (rush && behindBall(s, nq, nr)) continue;       // 멀리서 달려드는 수비는 볼 뒤로 못 돌아간다
-        if (guard && inShadow(guard, cells.get(k))) continue;
+        if (guard && inShadow(guard, cells.get(k), kind === 'cut' ? CUT_SHADOW_COS : SHADOW_COS)) continue;
+        if (kind && !inKind(kind, from, cells.get(k), true)) continue;   // 모양 밖으로는 지나가지도 못한다
         const nd = d + stepCost(s, p, q, r, nq, nr);
         if (nd > max) continue;
         if (best.has(k) && best.get(k) <= nd) continue;
@@ -458,7 +492,7 @@ const Rules = (() => {
         if (occ && occ.team !== p.team) continue;
         best.set(k, nd);
         open.push([nq, nr, nd]);
-        if (!occ) out.set(k, cells.get(k));
+        if (!occ && (!kind || inKind(kind, from, cells.get(k)))) out.set(k, cells.get(k));
       }
     }
     return out;
@@ -482,9 +516,10 @@ const Rules = (() => {
     return s.phase === 'move' && p.team === movingTeam(s) && !p.moved && s.movesLeft > 0;
   }
 
-  function move(s, id, q, r) {
+  function move(s, id, q, r, kind) {
     const p = byId(s, id);
-    if (!canMove(s, p) || !reachable(s, p).has(key(q, r))) return false;
+    if (kind && !kindOk(s, p, kind)) return false;
+    if (!canMove(s, p) || !reachable(s, p, kind).has(key(q, r))) return false;
     if (s.phase === 'drive') {
       // 드리블 돌파의 추가 이동 → 다시 볼 처리 선택으로. 직후 슛은 성공률 감소
       p.q = q; p.r = r;
@@ -501,6 +536,7 @@ const Rules = (() => {
       return true;
     }
     s.history.push({ id, q: p.q, r: p.r, movesLeft: s.movesLeft, drive: s.drive, offs: s.offs, closeout: s.closeout });
+    if (p.team === s.offense) p.did = kind || null;
     const from = { q: p.q, r: p.r };
     // 멀리서 달려와 옆 칸까지 붙은 수비 → 다음 공격 턴에 옆으로 뚫린다
     if (closeKind(s, p, q, r) === 'shot') s.closeout = { def: id, on: s.ball };
@@ -523,7 +559,7 @@ const Rules = (() => {
     const h = s.history.pop();
     if (!h) return false;
     const p = byId(s, h.id);
-    p.q = h.q; p.r = h.r; p.moved = false;
+    p.q = h.q; p.r = h.r; p.moved = false; p.did = null;
     s.movesLeft = h.movesLeft;
     s.drive = h.drive;
     s.offs = h.offs;
@@ -800,6 +836,8 @@ const Rules = (() => {
   function toDefense(s) {
     // 3초 룰: 공격 턴을 페인트존 안에서 마친 횟수를 센다(밖에서 마치면 0으로)
     for (const p of s.players) if (p.team === s.offense) p.paint = inPaint(p) ? (p.paint || 0) + 1 : 0;
+    // 컷인하고 볼을 못 받은 선수는 다음 공격 턴에 이동이 준다
+    for (const p of s.players) { p.tired = p.team === s.offense && p.did === 'cut' && p.id !== s.ball; p.did = null; }
     s.mustOut = [];
     s.closeout = null;
     s.fresh = null;
@@ -898,6 +936,7 @@ const Rules = (() => {
     if (a.type === 'pass') {
       const to = byId(s, a.to);
       if (mustShoot(s) || !to || to.team !== s.offense || to.id === h.id) return null;
+      if (to.did === 'swing') return null;            // 스윙으로 달린 선수는 그 턴에 패스를 못 받는다
       // 패스가 나가는 순간 패스 길 근처의 수비 한 명이 한 칸 움직여 끊으러 갈 수 있다
       s.react = { kind: 'pass', to: to.id, moved: null, q: 0, r: 0 };
       if (!defenders(s).some(d => nearPass(s, h, to, d))) return resolvePass(s);
@@ -1058,6 +1097,7 @@ const Rules = (() => {
     s.drive = null;
     s.offs = {}; s.offMover = null;
     s.after = false; s.passes = 0;
+    for (const p of s.players) { p.did = null; p.tired = false; }
     if (next === 'defense') {
       s.turnRole = 'D';
       s.phase = 'move';
@@ -1075,7 +1115,7 @@ const Rules = (() => {
     newGame, byId, playerAt, movingTeam, moveRange, reachable, canMove,
     move, undo, endMoves, backToMoves, shotInfo, passInfo, holdInfo, driveRisk, mustShoot, noShot, laneClear, canCatchShoot, isCut, driveAt, canDrive, offMovers, usedExtra, chaseDef, DRIVE_EDGE, DRIVE_MOVE, act, proceed,
     slowed, screens, screenCells, closeKind, trailing, sealed, inPaint, mustLeave, PAINT_LIMIT, guarded, canEnd, fastBreak, reactCells, reactPreview, reactMove, reactUndo, resolveShot, resolveReact, nearPass,
-    MOVE, TUNE, buildCost, validBuild, moveFor, applyBuild,
+    MOVE, TUNE, buildCost, validBuild, moveFor, applyBuild, KINDS, KIND_BONUS, kindOk, inKind,
   };
 })();
 
