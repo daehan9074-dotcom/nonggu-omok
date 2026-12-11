@@ -187,6 +187,8 @@ button { font: inherit; cursor: pointer; }
 #bar { display: flex; flex-wrap: wrap; gap: 8px; padding: 4px 0 12px; min-height: 62px; }
 #bar .extras { flex: 0 0 100%; display: flex; gap: 8px; }
 #bar .extras button { height: 42px; }
+#bar .kinds { flex-wrap: wrap; gap: 6px; }
+#bar .kinds button { flex: 1 1 30%; height: 38px; padding: 0 4px; }
 #bar button {
   flex: 1;
   height: 46px;
@@ -347,6 +349,8 @@ button { font: inherit; cursor: pointer; }
   html.land #bar button:disabled { opacity: .45; }
   html.land #bar .extras { flex: 0 0 auto; flex-direction: column; gap: 6px; }
   html.land #bar .extras button { height: 40px; }
+  html.land #bar .kinds { flex-wrap: nowrap; gap: 4px; }
+  html.land #bar .kinds button { flex: 0 0 auto; height: 31px; }
   html.land #overlay .card { width: min(70%, 320px); padding: 16px 18px 14px; }
   html.land #ovTitle { font-size: 24px; }
   html.land #ovSub { margin: 6px 0 12px; }

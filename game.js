@@ -246,7 +246,9 @@
       const sel = view.selected && R.byId(S, view.selected);
       if (sel && !aiTurn() && R.kindOk(S, sel, 'cut')) {
         const kb = (kind, text) => `<button data-act="kind" data-kind="${kind}" class="${(view.kind || '') === kind ? 'drive' : 'ghost'}">${text}</button>`;
-        html += `<div class="extras">${kb('', '기본 이동')}${kb('cut', `컷인 +${R.KIND_BONUS}<small>골대 쪽</small>`)}${kb('swing', `스윙 +${R.KIND_BONUS}<small>옆으로</small>`)}</div>`;
+        const kn = kind => R.reachable(S, sel, kind).size === 0 ? ' disabled' : '';
+        const kb2 = (kind, name, note) => kb(kind, `${name}${R.KIND_BONUS[kind] ? ' +' + R.KIND_BONUS[kind] : ''}<small>${note}</small>`).replace('<button ', `<button${kn(kind)} `);
+        html += `<div class="extras kinds">${kb('', '기본 이동')}${kb2('cut', '컷인', '골대 쪽')}${kb2('swing', '스윙', '옆으로')}${kb2('space', '스페이싱', '외곽 빈자리')}${kb2('screen', '스크린', '수비 옆')}</div>`;
       }
       html += btn('undo', '되돌리기', 'ghost', S.history.length === 0);
       html += btn('end', S.after ? '패스 후 이동 끝' : S.turnRole === 'O' ? '이동 끝 · 볼 처리' : '수비 턴 종료', 'primary', !R.canEnd(S));
@@ -269,7 +271,7 @@
       html += btn('pass', '패스', 'ghost', last);
       html += R.noShot(S)
         ? btn('shoot', '슛<small>첫 턴 불가</small>', 'shoot', true)
-        : btn('shoot', `슛 ${pct(info.p)}<small>${info.pts}점</small>`, 'shoot');
+        : btn('shoot', `슛 ${pct(info.p)}<small>${info.pts}점${info.repeat ? ` · 읽힘 -${Math.round(100 * info.repeat * R.REPEAT_SHOT)}%` : ''}</small>`, 'shoot');
     } else if (S.phase === 'action') {
       html += btn('passCancel', '패스 취소', 'ghost');
     } else if (S.phase === 'drive' || S.phase === 'offmove') {
@@ -281,7 +283,7 @@
         html += btn('hold', '턴 넘기기<small>수비 턴으로</small>', 'ghost');
         if (R.canPassAgain(S)) html += btn('pass', '한 번 더 패스', 'ghost');
         html += R.canCatchShoot(S, h)
-          ? btn('shoot', `${info.cut ? '컷인 슛' : '바로 슛'} ${pct(info.p)}<small>${info.pts}점</small>`, 'shoot')
+          ? btn('shoot', `${info.cut ? '컷인 슛' : '바로 슛'} ${pct(info.p)}<small>${info.pts}점${info.repeat ? ` · 읽힘 -${Math.round(100 * info.repeat * R.REPEAT_SHOT)}%` : ''}</small>`, 'shoot')
           : btn('shoot', '슛<small>수비에 막힘</small>', 'shoot', true);
       }
     } else if (S.phase === 'react') {
@@ -504,7 +506,7 @@
       const [sx, sy] = toScreen(c.x, c.y);
       hexPath(c, 0.94);
       // 컷인 범위는 주황, 스윙 범위는 하늘색으로 칠한다
-      ctx.fillStyle = view.kind === 'cut' ? 'rgba(255,196,120,.78)' : view.kind === 'swing' ? 'rgba(150,214,255,.78)' : teamA ? 'rgba(255,255,255,.62)' : 'rgba(214,230,255,.66)';
+      ctx.fillStyle = view.kind === 'cut' ? 'rgba(255,196,120,.78)' : view.kind === 'swing' ? 'rgba(150,214,255,.78)' : view.kind === 'space' ? 'rgba(168,232,170,.8)' : view.kind === 'screen' ? 'rgba(214,180,255,.82)' : teamA ? 'rgba(255,255,255,.62)' : 'rgba(214,230,255,.66)';
       ctx.fill();
       ctx.strokeStyle = teamA ? 'rgba(196,62,24,.85)' : 'rgba(31,72,132,.85)';
       ctx.stroke();
@@ -1290,7 +1292,12 @@
     if (dev.on) { devAct(b.dataset.act); return; }
     switch (b.dataset.act) {
       case 'undo': R.undo(S); select(null); syncUi(); break;
-      case 'kind': { const sel = view.selected && R.byId(S, view.selected); if (sel) { select(sel, b.dataset.kind || null); if (view.kind) elHint.textContent = view.kind === 'cut' ? `컷인: 골대 쪽으로 ${R.KIND_BONUS}칸 더 · 볼을 못 받으면 다음 턴 이동 -1` : `스윙: 골대와 거리를 두고 옆으로 ${R.KIND_BONUS}칸 더 · 이번 턴에는 패스를 못 받음`; } break; }
+      case 'kind': { const sel = view.selected && R.byId(S, view.selected); if (sel) { select(sel, b.dataset.kind || null); if (view.kind) elHint.textContent = {
+          cut: `컷인: 골대 쪽으로 ${R.KIND_BONUS.cut}칸 더 · 볼을 못 받으면 다음 턴 이동 -1`,
+          swing: `스윙: 골대와 거리를 두고 옆으로 ${R.KIND_BONUS.swing}칸 더 · 이번 턴에는 패스를 못 받음`,
+          space: '스페이싱: 동료와 떨어진 외곽 자리 · 이번·다음 턴 외곽슛에 수비 견제 절반(다시 움직이면 사라짐)',
+          screen: `스크린: 동료를 막는 수비 옆으로 ${R.KIND_BONUS.screen}칸 더 · 이번 턴 패스 못 받음 · 다음 턴 이동 +1`,
+        }[view.kind]; } break; }
       case 'end': view.note = ''; select(null); R.endMoves(S); refresh(); break;
       case 'back': R.backToMoves(S); refresh(); break;
       case 'drive': {
@@ -1306,7 +1313,7 @@
       case 'pass': {
         const h = R.byId(S, S.ball);
         view.passOpts = new Map(S.players
-          .filter(p => p.team === S.offense && p.id !== h.id && p.did !== 'swing')     // 스윙으로 달린 선수는 이번 턴에 못 받는다
+          .filter(p => p.team === S.offense && p.id !== h.id && p.did !== 'swing' && p.did !== 'screen')     // 스윙으로 달렸거나 스크린을 선 선수는 이번 턴에 못 받는다
           .map(p => { const shot = R.canCatchShoot(S, p); return [p.id, { ...R.passInfo(S, h, p), shot, cut: shot && R.isCut(p) }]; }));
         refresh();
         break;
